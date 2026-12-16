@@ -5,6 +5,7 @@ import { createTableUser } from "./repository/User.repository.ts";
 import { createSessionTable } from "./repository/Session.repository.ts";
 import { createRestaurantTable } from "./repository/Restaurant.repository.ts";
 import { createRestaurantEmployeeTable } from "./repository/RestaurantEmployee.repository.ts";
+import { createMenuTables } from "./repository/Menu.repository.ts";
 import { connectRedis } from "./db/redis.ts";
 
 const PORT = process.env.PORT || 8000;
@@ -14,6 +15,7 @@ const initDB = async () => {
     await createSessionTable();
     await createRestaurantTable();
     await createRestaurantEmployeeTable();
+    await createMenuTables();
     console.log("All database tables initialized successfully");
 };
 
