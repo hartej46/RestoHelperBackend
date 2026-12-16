@@ -1,7 +1,11 @@
 import Query from "../db/query.ts";
 import { withTransaction } from "../db/db.ts";
 import AppError from "../utils/error.ts";
-import { CreateRestaurantParams, Restaurant } from "../models/Restaurant.model.ts";
+import {
+    CreateRestaurantParams,
+    Restaurant,
+    UpdateRestaurantParams,
+} from "../models/Restaurant.model.ts";
 
 export const createRestaurantTable = async () => {
     const createTypeRestaurantStatus = `
@@ -137,7 +141,7 @@ export const updateRestaurantStatus = async (id: string, isOpen: boolean) => {
 export const updateRestaurantContactDetails = async (
     id: string,
     emailId: string,
-    phoneNo: string,
+    phoneNo: string | null,
     status: "Active" | "Inactive",
     opening_time: string,
     closing_time: string
@@ -151,7 +155,7 @@ export const updateRestaurantContactDetails = async (
         closing_time = $5,
         updated_at = CURRENT_TIMESTAMP
         WHERE id = $6
-        RETURNING id, restaurant_name, email_id, phone_no;
+        RETURNING id, restaurant_name, email_id, phone_no, status, opening_time, closing_time, updated_at;
     `;
     try {
         const res = await Query(query, [emailId, phoneNo, status, opening_time, closing_time, id]);
@@ -161,6 +165,94 @@ export const updateRestaurantContactDetails = async (
             error instanceof Error
                 ? error.message
                 : "Database error in updateRestaurantContactDetails";
+        throw new AppError(errorMessage, 500);
+    }
+};
+
+export const updateRestaurantById = async (
+    id: string,
+    data: UpdateRestaurantParams
+): Promise<Restaurant | null> => {
+    const allowedFields: (keyof UpdateRestaurantParams)[] = [
+        "restaurant_name",
+        "description",
+        "address",
+        "phone_no",
+        "email_id",
+        "opening_time",
+        "closing_time",
+        "website_url",
+        "logo_id",
+        "avg_dining_price",
+        "status",
+    ];
+
+    const setClauses: string[] = [];
+    const values: (string | null)[] = [];
+
+    for (const field of allowedFields) {
+        if (data[field] !== undefined) {
+            values.push(data[field] ?? null);
+            setClauses.push(`${field} = $${values.length}`);
+        }
+    }
+
+    if (setClauses.length === 0) {
+        return getRestaurantById(id);
+    }
+
+    values.push(id);
+    const query = `
+        UPDATE restaurant
+        SET ${setClauses.join(", ")}, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $${values.length}
+        RETURNING id;
+    `;
+
+    try {
+        const res = await Query(query, values);
+        if (!res.rows[0]) {
+            return null;
+        }
+        return getRestaurantById(id);
+    } catch (error: unknown) {
+        const errorMessage =
+            error instanceof Error ? error.message : "Database error in updateRestaurantById";
+        throw new AppError(errorMessage, 500);
+    }
+};
+
+export const deactivateRestaurantById = async (id: string) => {
+    const query = `
+        UPDATE restaurant
+        SET status = 'Inactive', is_open = false, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1
+        RETURNING id, restaurant_name, status, is_open, updated_at;
+    `;
+
+    try {
+        const res = await Query(query, [id]);
+        return res.rows[0] || null;
+    } catch (error: unknown) {
+        const errorMessage =
+            error instanceof Error ? error.message : "Database error in deactivateRestaurantById";
+        throw new AppError(errorMessage, 500);
+    }
+};
+
+export const deleteRestaurantById = async (id: string) => {
+    const query = `
+        DELETE FROM restaurant
+        WHERE id = $1
+        RETURNING id, restaurant_name;
+    `;
+
+    try {
+        const res = await Query(query, [id]);
+        return res.rows[0] || null;
+    } catch (error: unknown) {
+        const errorMessage =
+            error instanceof Error ? error.message : "Database error in deleteRestaurantById";
         throw new AppError(errorMessage, 500);
     }
 };

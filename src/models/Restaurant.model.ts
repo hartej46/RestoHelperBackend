@@ -37,6 +37,20 @@ export interface CreateRestaurantParams {
     is_open?: boolean;
 }
 
+export interface UpdateRestaurantParams {
+    restaurant_name?: string;
+    description?: string | null;
+    address?: string;
+    phone_no?: string | null;
+    email_id?: string;
+    opening_time?: string;
+    closing_time?: string;
+    website_url?: string | null;
+    logo_id?: string | null;
+    avg_dining_price?: string | null;
+    status?: RestaurantStatus;
+}
+
 export interface RestaurantMoreInfo {
     id: number;
     restaurant_id: string;
