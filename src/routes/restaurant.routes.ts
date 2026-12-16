@@ -19,6 +19,7 @@ import {
 } from "../middlewares/validateBody.ts";
 import restaurantEmployeeRouter from "./restaurantEmployee.routes.ts";
 import restaurantMoreInfoRouter from "./restaurantMoreInfo.routes.ts";
+import menuRouter from "./menu.routes.ts";
 
 const restaurantRouter = Router();
 
@@ -44,5 +45,6 @@ restaurantRouter.delete("/:id", authentication, deleteRestaurant);
 
 restaurantRouter.use("/:restaurantId/employees", restaurantEmployeeRouter);
 restaurantRouter.use("/:restaurantId/tags", restaurantMoreInfoRouter);
+restaurantRouter.use("/:restaurantId/menu", menuRouter);
 
 export default restaurantRouter;
