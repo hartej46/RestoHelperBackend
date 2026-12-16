@@ -4,25 +4,31 @@ import { Request, Response } from "express";
 import { User } from "../models/User.model.ts";
 import {
     createRestaurant,
+    deactivateRestaurantById,
+    deleteRestaurantById,
     getRestaurantById,
     getRestaurantsByOwnerId,
-    updateRestaurantStatus,
+    updateRestaurantById,
     updateRestaurantContactDetails,
+    updateRestaurantStatus,
 } from "../repository/Restaurant.repository.ts";
-import { RequestBodyCreateRestaurant } from "../schema/restaurant.schema.ts";
+import {
+    RequestBodyCreateRestaurant,
+    RequestBodyToggleRestaurantStatus,
+    RequestBodyUpdateRestaurant,
+    RequestBodyUpdateRestaurantContact,
+} from "../schema/restaurant.schema.ts";
+import {
+    buildCreateRestaurantPayload,
+    buildUpdateRestaurantPayload,
+    formatTimeString,
+    getParamString,
+    verifyRestaurantOwner,
+} from "../services/restaurant.service.ts";
 
 interface AuthenticatedRequest extends Request {
     user?: User;
 }
-
-const formatTimeString = (time: string | undefined): string => {
-    if (!time) return "00:00:00";
-    const parts = time.split(":");
-    const h = parts[0]?.padStart(2, "0") || "00";
-    const m = parts[1]?.padStart(2, "0") || "00";
-    const s = parts[2]?.padStart(2, "0") || "00";
-    return `${h}:${m}:${s}`;
-};
 
 export const createNewRestaurant = asyncHandler(
     async (req: AuthenticatedRequest, res: Response) => {
@@ -32,54 +38,8 @@ export const createNewRestaurant = asyncHandler(
         }
 
         const body: RequestBodyCreateRestaurant = req.body;
-
-        const ownerId = parseInt(user.id, 10);
-        if (Number.isNaN(ownerId)) {
-            throw new AppError("Invalid user ID", 400);
-        }
-
-        const restaurantName = body.restaurantName.trim();
-        const address = body.address.trim();
-        const description = body.description?.trim() || null;
-        const phoneNo = body.phone_no?.trim() || body.restaurantPhoneNumber?.trim() || null;
-        const emailId = body.email_id?.trim() || user.email;
-
-        const rawOpeningTime = body.opening_time || body.openingTimeSchema;
-        const rawClosingTime = body.closing_time || body.closingTime;
-
-        if (!rawOpeningTime || !rawClosingTime) {
-            throw new AppError("Both opening and closing times are required", 400);
-        }
-
-        const openingTime = formatTimeString(rawOpeningTime);
-        const closingTime = formatTimeString(rawClosingTime);
-        const websiteUrl = body.website_url?.trim() || null;
-        const logoId = body.logo_id?.trim() || null;
-        const avgDiningPrice = body.avg_dining_price?.trim() || null;
-
-        let moreInfo: string[] | null = null;
-        if (Array.isArray(body.more_info)) {
-            moreInfo = body.more_info;
-        } else if (typeof body.more_info === "string" && body.more_info.trim() !== "") {
-            moreInfo = [body.more_info.trim()];
-        }
-
-        const newRestaurant = await createRestaurant({
-            owner_id: ownerId,
-            restaurant_name: restaurantName,
-            description,
-            address,
-            phone_no: phoneNo,
-            email_id: emailId,
-            opening_time: openingTime,
-            closing_time: closingTime,
-            website_url: websiteUrl,
-            logo_id: logoId,
-            avg_dining_price: avgDiningPrice,
-            more_info: moreInfo,
-            status: "Active",
-            is_open: false,
-        });
+        const payload = buildCreateRestaurantPayload(body, user);
+        const newRestaurant = await createRestaurant(payload);
 
         return res.status(201).json({
             success: true,
@@ -105,8 +65,7 @@ export const getMyRestaurants = asyncHandler(async (req: AuthenticatedRequest, r
 });
 
 export const getRestaurant = asyncHandler(async (req: Request, res: Response) => {
-    const rawId = req.params.id;
-    const id = Array.isArray(rawId) ? rawId[0] : rawId;
+    const id = getParamString(req.params.id);
     if (!id) {
         throw new AppError("Restaurant ID is required", 400);
     }
@@ -123,30 +82,63 @@ export const getRestaurant = asyncHandler(async (req: Request, res: Response) =>
     });
 });
 
+export const updateRestaurant = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const { restaurantId } = await verifyRestaurantOwner(req.user, req.params.id);
+
+    const body: RequestBodyUpdateRestaurant = req.body;
+    const updatePayload = buildUpdateRestaurantPayload(body);
+
+    if (Object.keys(updatePayload).length === 0) {
+        throw new AppError("At least one field must be provided to update the restaurant", 400);
+    }
+
+    const updated = await updateRestaurantById(restaurantId, updatePayload);
+
+    return res.status(200).json({
+        success: true,
+        message: "Restaurant updated successfully",
+        data: updated,
+    });
+});
+
+export const updateRestaurantContact = asyncHandler(
+    async (req: AuthenticatedRequest, res: Response) => {
+        const { restaurant, restaurantId } = await verifyRestaurantOwner(req.user, req.params.id);
+
+        const body: RequestBodyUpdateRestaurantContact = req.body;
+        const emailId = body.email_id?.trim() ?? restaurant.email_id;
+        const phoneNo = body.phone_no !== undefined ? body.phone_no.trim() : restaurant.phone_no;
+        const status = body.status ?? restaurant.status;
+        const openingTime = body.opening_time
+            ? formatTimeString(body.opening_time)
+            : restaurant.opening_time;
+        const closingTime = body.closing_time
+            ? formatTimeString(body.closing_time)
+            : restaurant.closing_time;
+
+        const updated = await updateRestaurantContactDetails(
+            restaurantId,
+            emailId,
+            phoneNo,
+            status,
+            openingTime,
+            closingTime
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Restaurant contact details updated successfully",
+            data: updated,
+        });
+    }
+);
+
 export const toggleRestaurantStatus = asyncHandler(
     async (req: AuthenticatedRequest, res: Response) => {
-        const rawId = req.params.id;
-        const id = Array.isArray(rawId) ? rawId[0] : rawId;
-        const { isOpen } = req.body;
+        const { restaurantId } = await verifyRestaurantOwner(req.user, req.params.id);
+        const { isOpen }: RequestBodyToggleRestaurantStatus = req.body;
 
-        if (!id) {
-            throw new AppError("Restaurant ID is required", 400);
-        }
-
-        if (typeof isOpen !== "boolean") {
-            throw new AppError("isOpen boolean field is required", 400);
-        }
-
-        const restaurant = await getRestaurantById(id);
-        if (!restaurant) {
-            throw new AppError("Restaurant not found", 404);
-        }
-
-        if (String(restaurant.owner_id) !== String(req.user?.id)) {
-            throw new AppError("You are not authorized to update this restaurant", 403);
-        }
-
-        const updated = await updateRestaurantStatus(id, isOpen);
+        const updated = await updateRestaurantStatus(restaurantId, isOpen);
 
         return res.status(200).json({
             success: true,
@@ -155,3 +147,29 @@ export const toggleRestaurantStatus = asyncHandler(
         });
     }
 );
+
+export const deactivateRestaurant = asyncHandler(
+    async (req: AuthenticatedRequest, res: Response) => {
+        const { restaurantId } = await verifyRestaurantOwner(req.user, req.params.id);
+
+        const deactivated = await deactivateRestaurantById(restaurantId);
+
+        return res.status(200).json({
+            success: true,
+            message: "Restaurant deactivated successfully",
+            data: deactivated,
+        });
+    }
+);
+
+export const deleteRestaurant = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const { restaurantId } = await verifyRestaurantOwner(req.user, req.params.id);
+
+    const deleted = await deleteRestaurantById(restaurantId);
+
+    return res.status(200).json({
+        success: true,
+        message: "Restaurant deleted successfully",
+        data: deleted,
+    });
+});
