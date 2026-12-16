@@ -2,9 +2,7 @@ import asyncHandler from "../utils/asyncHandler.ts";
 import AppError from "../utils/error.ts";
 import { Request, Response } from "express";
 import { User } from "../models/User.model.ts";
-import { getRestaurantById } from "../repository/Restaurant.repository.ts";
 import { getUserByEmail, getUserByPhoneNumber } from "../repository/User.repository.ts";
-import { getParamString } from "../services/restaurantEmployee.service.ts";
 import {
     addEmployee,
     getEmployeesByRestaurantId,
@@ -20,7 +18,11 @@ import {
     RequestBodyUpdateEmployeeRole,
     RequestBodyUpdateEmployeeStatus,
 } from "../schema/restaurantEmployee.schema.ts";
-import { verifyRestaurantOwner } from "../services/restaurantEmployee.service.ts";
+import {
+    getParamString,
+    verifyRestaurantAccess,
+    verifyRestaurantOwner,
+} from "../services/restaurantEmployee.service.ts";
 
 interface AuthenticatedRequest extends Request {
     user?: User;
@@ -75,27 +77,10 @@ export const addEmployeeToRestaurant = asyncHandler(
 
 export const getRestaurantEmployees = asyncHandler(
     async (req: AuthenticatedRequest, res: Response) => {
-        const user = req.user;
-        const restaurantId = getParamString(req.params.restaurantId || req.params.id);
-
-        if (!user || !restaurantId) {
-            throw new AppError("Access denied", 403);
-        }
-
-        const restaurant = await getRestaurantById(restaurantId);
-        if (!restaurant) {
-            throw new AppError("Access denied", 403);
-        }
-
-        const isOwner = String(restaurant.owner_id) === String(user.id);
-        const isEmployee = await getEmployeeByRestaurantAndUserId(
-            restaurantId,
-            parseInt(user.id, 10)
+        const { restaurantId } = await verifyRestaurantAccess(
+            req.user,
+            req.params.restaurantId || req.params.id
         );
-
-        if (!isOwner && !isEmployee) {
-            throw new AppError("Access denied", 403);
-        }
 
         const employees = await getEmployeesByRestaurantId(restaurantId);
 
