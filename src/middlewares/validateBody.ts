@@ -1,13 +1,29 @@
+import { ZodType } from "zod";
 import asyncHandler from "../utils/asyncHandler.ts";
 import AppError from "../utils/error.ts";
 import { CreateUserSchema } from "../schema/user.schema.ts";
-import { CreateNewRestaurant } from "../schema/restaurant.schema.ts";
+import {
+    CreateNewRestaurant,
+    ToggleRestaurantStatusSchema,
+    UpdateRestaurantContactSchema,
+    UpdateRestaurantSchema,
+} from "../schema/restaurant.schema.ts";
 import {
     AddEmployeeSchema,
     UpdateEmployeeRoleSchema,
     UpdateEmployeeStatusSchema,
 } from "../schema/restaurantEmployee.schema.ts";
 import { AddRestaurantTagsSchema } from "../schema/restaurantMoreInfo.schema.ts";
+
+const createBodyValidator = <T>(schema: ZodType<T>) =>
+    asyncHandler(async (req, _res, next) => {
+        const result = schema.safeParse(req.body);
+
+        if (!result.success) throw new AppError(result.error.issues[0].message, 400);
+
+        req.body = result.data;
+        return next();
+    });
 
 export const validateNewUser = asyncHandler(async (req, res, next) => {
     const result = CreateUserSchema.safeParse(req.body);
@@ -17,47 +33,18 @@ export const validateNewUser = asyncHandler(async (req, res, next) => {
     return next();
 });
 
-export const validateNewRestaurant = asyncHandler(async (req, res, next) => {
-    const result = CreateNewRestaurant.safeParse(req.body);
+export const validateNewRestaurant = createBodyValidator(CreateNewRestaurant);
 
-    if (!result.success) throw new AppError(result.error.issues[0].message, 400);
+export const validateUpdateRestaurant = createBodyValidator(UpdateRestaurantSchema);
 
-    req.body = result.data;
-    return next();
-});
+export const validateUpdateRestaurantContact = createBodyValidator(UpdateRestaurantContactSchema);
 
-export const validateAddEmployee = asyncHandler(async (req, res, next) => {
-    const result = AddEmployeeSchema.safeParse(req.body);
+export const validateToggleRestaurantStatus = createBodyValidator(ToggleRestaurantStatusSchema);
 
-    if (!result.success) throw new AppError(result.error.issues[0].message, 400);
+export const validateAddEmployee = createBodyValidator(AddEmployeeSchema);
 
-    req.body = result.data;
-    return next();
-});
+export const validateUpdateEmployeeRole = createBodyValidator(UpdateEmployeeRoleSchema);
 
-export const validateUpdateEmployeeRole = asyncHandler(async (req, res, next) => {
-    const result = UpdateEmployeeRoleSchema.safeParse(req.body);
+export const validateUpdateEmployeeStatus = createBodyValidator(UpdateEmployeeStatusSchema);
 
-    if (!result.success) throw new AppError(result.error.issues[0].message, 400);
-
-    req.body = result.data;
-    return next();
-});
-
-export const validateUpdateEmployeeStatus = asyncHandler(async (req, res, next) => {
-    const result = UpdateEmployeeStatusSchema.safeParse(req.body);
-
-    if (!result.success) throw new AppError(result.error.issues[0].message, 400);
-
-    req.body = result.data;
-    return next();
-});
-
-export const validateAddRestaurantTags = asyncHandler(async (req, res, next) => {
-    const result = AddRestaurantTagsSchema.safeParse(req.body);
-
-    if (!result.success) throw new AppError(result.error.issues[0].message, 400);
-
-    req.body = result.data;
-    return next();
-});
+export const validateAddRestaurantTags = createBodyValidator(AddRestaurantTagsSchema);
