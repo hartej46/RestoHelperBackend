@@ -32,6 +32,7 @@ import sendOtpEmail, { sendPasswordResetOtpEmail } from "../utils/emailSender.ts
 import { generateAccessToken, generateRefreshToken, generateCsrfToken } from "../utils/token.ts";
 import {
     createSession,
+    getSessionByUserId,
     revokeAllSessions,
     revokeSessionById,
 } from "../repository/Session.repository.ts";
@@ -305,30 +306,31 @@ const resetPasswordOtp = asyncHandler(async (req, res) => {
     });
 });
 
-// const resetPassword = asyncHandler(async (req, res) => {
-//     const validatedBody = resetPasswordSchema.safeParse(req.body);
+const resetPassword = asyncHandler(async (req, res) => {
+    const validatedBody = resetPasswordSchema.safeParse(req.body);
 
-//     if (!validatedBody.success) {
-//         throw new AppError(validatedBody.error.issues[0].message, 400);
-//     }
+    if (!validatedBody.success) {
+        throw new AppError(validatedBody.error.issues[0].message, 400);
+    }
 
-//     const { email, otp, password } = validatedBody.data;
-//     const resetKey = passwordResetKeyGenerator(email);
-//     const resetData = await getRedis(resetKey);
+    const { email, otp, password } = validatedBody.data;
+    const resetKey = passwordResetKeyGenerator(email);
+    const resetData = await getRedis<{ email: string; otp: number | string }>(resetKey);
 
-//     if (String(otp) !== resetData.otp) throw new AppError("Invalid OTP", 401);
+    if (String(otp) !== String(resetData.otp)) throw new AppError("Invalid OTP", 401);
 
-//     const user = await getUserByEmail(email);
-//     if (!user) throw new AppError("No user found with this email", 404);
+    const user = await getUserByEmail(email);
+    if (!user) throw new AppError("No user found with this email", 404);
 
-//     await updatePassword(user.id, password);
-//     await deleteRedis(resetKey);
+    await updatePassword(user.id, password);
+    await revokeAllSessions(user.id, "password_reset");
+    await deleteRedis(resetKey);
 
-//     return res.status(200).json({
-//         success: true,
-//         message: "Password reset successfully",
-//     });
-// });
+    return res.status(200).json({
+        success: true,
+        message: "Password reset successfully",
+    });
+});
 
 const getCurrentUser = asyncHandler(async (req, res) => {
     const user = getAuthenticatedUser(req);
@@ -379,6 +381,19 @@ const deleteUserAccount = asyncHandler(async (req, res) => {
     return res.status(200).json({
         success: true,
         message: "User account deleted successfully",
+    });
+});
+
+const getUserSessions = asyncHandler(async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const sessions = (await getSessionByUserId(user.id)) as Session[];
+
+    const sanitizedSessions = sessions.map(({ csrf_secret: _csrfSecret, ...rest }) => rest);
+
+    return res.status(200).json({
+        success: true,
+        message: "Sessions fetched successfully",
+        data: sanitizedSessions,
     });
 });
 
@@ -624,11 +639,12 @@ export {
     validateEmailOtp,
     loginUser,
     resetPasswordOtp,
-    // resetPassword,
+    resetPassword,
     getCurrentUser,
     logoutUser,
     logoutAllUsers,
     deleteUserAccount,
+    getUserSessions,
     revokeUserSession,
     updateUserPhoneNumber,
     getPhoneVerificationStatus,
