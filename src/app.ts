@@ -5,6 +5,7 @@ import useragent from "express-useragent";
 import userRouter from "./routes/user.routes.ts";
 import mediaRouter from "./routes/media.routes.ts";
 import restaurantRouter from "./routes/restaurant.routes.ts";
+import errorHandler from "./utils/errorHandler.ts";
 
 const app = express();
 
@@ -31,6 +32,7 @@ app.use("/api/v1/users", userRouter);
 app.use("/api/v1/media", mediaRouter);
 app.use("/api/v1/restaurants", restaurantRouter);
 app.use("/api/v1/restaurant", restaurantRouter);
-app.use("/api/v1/restaurants", restaurantRouter);
+
+app.use(errorHandler);
 
 export default app;

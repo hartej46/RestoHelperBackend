@@ -1,6 +1,10 @@
-import { Request, Response } from "express";
+import { NextFunction, Request, Response } from "express";
 
-const errorHandler = (error: any, req: Request, res: Response) => {
+interface HttpError extends Error {
+    statusCode?: number;
+}
+
+const errorHandler = (error: HttpError, _req: Request, res: Response, _next: NextFunction) => {
     const statusCode = error.statusCode || 500;
 
     return res.status(statusCode).json({
