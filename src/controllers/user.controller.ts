@@ -10,6 +10,7 @@ import {
     validateOtpSchema,
     validateLoginSchema,
     resetPasswordOtpSchema,
+    resetPasswordWhatsAppSchema,
     resetPasswordSchema,
 } from "../schema/user.schema.ts";
 import { User, UserWithPassword } from "../models/User.model.ts";
@@ -47,6 +48,9 @@ import {
     getSessionIdFromRequest,
     getAuthenticatedUser,
     clearAuthenticationCookies,
+    verifyOtpWithAttemptLimit,
+    streamWhatsAppVerificationEvents,
+    WhatsAppVerificationRecord,
 } from "../services/user.service.ts";
 import type { CreateSessionConfig } from "angelos";
 
@@ -67,7 +71,7 @@ const newUserSignUp = asyncHandler(async (req, res) => {
 
     const redisKey = redisKeyGenerator(email);
     const hashedPassword = await hashPassword(password);
-    const emailOtp = Math.floor(Math.random() * (999999 - 100000 + 1)) + 100000;
+    const emailOtp = crypto.randomInt(100000, 1000000);
 
     const data = {
         name: name,
@@ -76,6 +80,7 @@ const newUserSignUp = asyncHandler(async (req, res) => {
         phone_no: phone_no,
         emailOtp: emailOtp,
         emailVerified: false,
+        attempts: 0,
     };
 
     const expiresInMinutes = 5;
@@ -100,12 +105,15 @@ const validateEmailOtp = asyncHandler(async (req, res) => {
     const emailOtp = validatedBody.data.emailOtp;
 
     const redisKey = redisKeyGenerator(email);
-    const userData = await getRedis(redisKey);
-
-    if (emailOtp !== String(userData.emailOtp)) {
-        console.log(emailOtp, userData.emailOtp);
-        throw new AppError("Invalid OTP", 401);
-    }
+    const userData = await verifyOtpWithAttemptLimit<{
+        name: string;
+        email: string;
+        password: string;
+        phone_no: string;
+        emailOtp: number | string;
+        emailVerified: boolean;
+        attempts?: number;
+    }>(redisKey, emailOtp, "emailOtp");
 
     const updatedUserData = {
         ...userData,
@@ -152,80 +160,7 @@ const validateEmailOtp = asyncHandler(async (req, res) => {
 });
 
 const getSignupPhoneVerificationEvents = asyncHandler(async (req, res) => {
-    const sessionId = typeof req.query.sessionId === "string" ? req.query.sessionId.trim() : "";
-
-    if (!sessionId) throw new AppError("Session id is required", 400);
-
-    const key = getPhoneVerificationKey(sessionId);
-    const verification = await redisClient.get(key);
-
-    if (typeof verification !== "string" || !verification) {
-        throw new AppError("Verification session not found", 404);
-    }
-
-    const verificationData = JSON.parse(verification) as {
-        type?: "SIGNUP";
-        status: "PENDING" | "VERIFIED";
-        sessionId: string;
-        userId?: string;
-    };
-
-    if (verificationData.type !== "SIGNUP" || verificationData.sessionId !== sessionId) {
-        throw new AppError("Verification session not found", 404);
-    }
-
-    res.status(200);
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.flushHeaders();
-
-    let closed = false;
-    let interval: NodeJS.Timeout | undefined;
-    const closeStream = () => {
-        if (closed) return;
-        closed = true;
-        if (interval) clearInterval(interval);
-        res.end();
-    };
-
-    const sendStatus = async () => {
-        if (closed) return;
-
-        const currentValue = await redisClient.get(key);
-        if (typeof currentValue !== "string" || !currentValue) {
-            res.write(
-                `event: expired\ndata: ${JSON.stringify({ success: false, status: "EXPIRED" })}\n\n`
-            );
-            closeStream();
-            return;
-        }
-
-        const currentData = JSON.parse(currentValue) as typeof verificationData;
-        if (currentData.status === "VERIFIED") {
-            res.write(
-                `event: verified\ndata: ${JSON.stringify({
-                    success: true,
-                    status: "VERIFIED",
-                    userId: currentData.userId,
-                })}\n\n`
-            );
-            closeStream();
-            return;
-        }
-
-        res.write(
-            `event: pending\ndata: ${JSON.stringify({ success: true, status: "PENDING" })}\n\n`
-        );
-    };
-
-    req.on("close", closeStream);
-    await sendStatus();
-    if (!closed) {
-        interval = setInterval(() => {
-            sendStatus().catch(() => closeStream());
-        }, 1000);
-    }
+    await streamWhatsAppVerificationEvents(req, res, "SIGNUP");
 });
 
 const loginUser = asyncHandler(async (req, res) => {
@@ -292,17 +227,97 @@ const resetPasswordOtp = asyncHandler(async (req, res) => {
     const user = await getUserByEmail(email);
 
     if (user) {
-        const otp = Math.floor(Math.random() * (999999 - 100000 + 1)) + 100000;
+        const otp = crypto.randomInt(100000, 1000000);
         const expiresInMinutes = 5;
         const resetKey = passwordResetKeyGenerator(email);
 
-        await setRedis(resetKey, JSON.stringify({ email, otp }), expiresInMinutes * 60);
+        await setRedis(
+            resetKey,
+            JSON.stringify({ email, otp, attempts: 0 }),
+            expiresInMinutes * 60
+        );
         await sendPasswordResetOtpEmail(email, otp, expiresInMinutes);
     }
 
     return res.status(200).json({
         success: true,
         message: "If an account exists with this email, a password reset OTP was sent",
+    });
+});
+
+const requestPasswordResetWhatsApp = asyncHandler(async (req, res) => {
+    const validatedBody = resetPasswordWhatsAppSchema.safeParse(req.body);
+
+    if (!validatedBody.success) {
+        throw new AppError(validatedBody.error.issues[0].message, 400);
+    }
+
+    const { email, phone_no } = validatedBody.data;
+    const user: User | null = email
+        ? await getUserByEmail(email)
+        : await getUserByPhoneNumber(phone_no!);
+
+    if (!user || !user.phone_no) {
+        throw new AppError("No user found with provided details", 404);
+    }
+
+    const session = await whatsappOtpVerifier.createSession({
+        phoneNumber: user.phone_no,
+    });
+    const verificationKey = getPhoneVerificationKey(session.id);
+    const verificationData: WhatsAppVerificationRecord = {
+        type: "PASSWORD_RESET",
+        status: "PENDING",
+        sessionId: session.id,
+        userId: user.id,
+        email: user.email,
+        phone_no: user.phone_no,
+    };
+
+    await redisClient.set(verificationKey, JSON.stringify(verificationData), {
+        EX: phoneVerificationTtl,
+    });
+
+    const storedVerification = await redisClient.get(verificationKey);
+    if (!storedVerification) {
+        throw new AppError("Unable to create WhatsApp verification session", 500);
+    }
+
+    return res.status(201).json({
+        success: true,
+        message: "QR generated successfully",
+        data: {
+            sessionId: session.id,
+            webUrl: session.deepLink,
+            qrSvg: session.qrSvg,
+            expiresAt: session.expiresAt,
+        },
+    });
+});
+
+const getPasswordResetWhatsAppEvents = asyncHandler(async (req, res) => {
+    await streamWhatsAppVerificationEvents(req, res, "PASSWORD_RESET");
+});
+
+const getPasswordResetWhatsAppStatus = asyncHandler(async (req, res) => {
+    const sessionId = typeof req.query.sessionId === "string" ? req.query.sessionId.trim() : "";
+    if (!sessionId) throw new AppError("Session id is required", 400);
+
+    const key = getPhoneVerificationKey(sessionId);
+    const verification = await redisClient.get(key);
+
+    if (typeof verification !== "string" || !verification) {
+        throw new AppError("Verification session not found", 404);
+    }
+
+    const verificationData = JSON.parse(verification) as WhatsAppVerificationRecord;
+    if (verificationData.type !== "PASSWORD_RESET" || verificationData.sessionId !== sessionId) {
+        throw new AppError("Verification session not found", 404);
+    }
+
+    return res.status(200).json({
+        success: true,
+        status: verificationData.status,
     });
 });
 
@@ -313,18 +328,48 @@ const resetPassword = asyncHandler(async (req, res) => {
         throw new AppError(validatedBody.error.issues[0].message, 400);
     }
 
-    const { email, otp, password } = validatedBody.data;
-    const resetKey = passwordResetKeyGenerator(email);
-    const resetData = await getRedis<{ email: string; otp: number | string }>(resetKey);
+    const data = validatedBody.data;
 
-    if (String(otp) !== String(resetData.otp)) throw new AppError("Invalid OTP", 401);
+    if ("otp" in data) {
+        const resetKey = passwordResetKeyGenerator(data.email);
+        await verifyOtpWithAttemptLimit<{ email: string; otp: number | string; attempts?: number }>(
+            resetKey,
+            data.otp,
+            "otp"
+        );
 
-    const user = await getUserByEmail(email);
-    if (!user) throw new AppError("No user found with this email", 404);
+        const user = await getUserByEmail(data.email);
+        if (!user) throw new AppError("Invalid or expired OTP", 401);
 
-    await updatePassword(user.id, password);
-    await revokeAllSessions(user.id, "password_reset");
-    await deleteRedis(resetKey);
+        await updatePassword(user.id, data.password);
+        await revokeAllSessions(user.id, "password_reset");
+        await deleteRedis(resetKey);
+
+        return res.status(200).json({
+            success: true,
+            message: "Password reset successfully",
+        });
+    }
+
+    const key = getPhoneVerificationKey(data.sessionId);
+    const verification = await redisClient.get(key);
+
+    if (typeof verification !== "string" || !verification) {
+        throw new AppError("WhatsApp verification is invalid or expired", 401);
+    }
+
+    const verificationData = JSON.parse(verification) as WhatsAppVerificationRecord;
+    if (
+        verificationData.type !== "PASSWORD_RESET" ||
+        verificationData.status !== "VERIFIED" ||
+        !verificationData.userId
+    ) {
+        throw new AppError("WhatsApp verification is pending or invalid", 401);
+    }
+
+    await updatePassword(verificationData.userId, data.password);
+    await revokeAllSessions(verificationData.userId, "password_reset");
+    await redisClient.del(key);
 
     return res.status(200).json({
         success: true,
@@ -526,13 +571,21 @@ const verifyWhatsAppWebhook = asyncHandler(async (req, res) => {
         return res.status(200).send("EVENT_RECEIVED");
     }
 
-    const verificationData = JSON.parse(verification) as {
-        type?: "SIGNUP" | "PHONE_UPDATE";
-        userId?: string;
-        phone_no: string;
-        status: "PENDING" | "VERIFIED";
-        email?: string;
-    };
+    const verificationData = JSON.parse(verification) as WhatsAppVerificationRecord;
+
+    if (verificationData.type === "PASSWORD_RESET") {
+        if (verificationData.status === "PENDING") {
+            await redisClient.set(
+                key,
+                JSON.stringify({ ...verificationData, status: "VERIFIED" }),
+                {
+                    EX: 300,
+                }
+            );
+        }
+
+        return res.status(200).send("EVENT_RECEIVED");
+    }
 
     if (verificationData.type === "SIGNUP") {
         if (!verificationData.email) {
@@ -639,6 +692,9 @@ export {
     validateEmailOtp,
     loginUser,
     resetPasswordOtp,
+    requestPasswordResetWhatsApp,
+    getPasswordResetWhatsAppEvents,
+    getPasswordResetWhatsAppStatus,
     resetPassword,
     getCurrentUser,
     logoutUser,
