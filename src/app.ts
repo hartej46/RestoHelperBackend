@@ -6,6 +6,7 @@ import userRouter from "./routes/user.routes.ts";
 import mediaRouter from "./routes/media.routes.ts";
 import restaurantRouter from "./routes/restaurant.routes.ts";
 import errorHandler from "./utils/errorHandler.ts";
+import { apiRateLimiter } from "./middlewares/rateLimiter.middleware.ts";
 
 const app = express();
 
@@ -28,6 +29,7 @@ app.use(
 app.use(express.urlencoded({ extended: true, limit: "16kb" }));
 app.use(express.static("public"));
 app.use(cookieParser());
+app.use("/api", apiRateLimiter);
 app.use("/api/v1/users", userRouter);
 app.use("/api/v1/media", mediaRouter);
 app.use("/api/v1/restaurants", restaurantRouter);
